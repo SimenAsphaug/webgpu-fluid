@@ -1,0 +1,20 @@
+{
+  "name": "webgpu-fluid",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "shot": "node scripts/shot.mjs"
+  },
+  "devDependencies": {
+    "@webgpu/types": "^0.1.74",
+    "gifenc": "^1.0.3",
+    "pngjs": "^7.0.0",
+    "puppeteer-core": "^26.0.0",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.1"
+  }
+}

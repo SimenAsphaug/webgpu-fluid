@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Fluid: a WebGPU fluid playground</title>
+  <meta name="description" content="100,000 particles of real-time MLS-MPM fluid running entirely on your GPU. Drag to stir.">
+  <meta name="theme-color" content="#020617">
+  <meta name="color-scheme" content="dark">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Fluid: a WebGPU fluid playground">
+  <meta property="og:description" content="100k particles of real-time fluid on your GPU. Drag to stir, pick a preset, share the link.">
+  <meta property="og:image" content="%VITE_SITE_URL%og.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Fluid: a WebGPU fluid playground">
+  <meta name="twitter:description" content="100k particles of real-time fluid on your GPU. Drag to stir.">
+  <meta name="twitter:image" content="%VITE_SITE_URL%og.png">
+  <style>
+    :root {
+      --bg: #020617; --fg: #f8fafc; --muted: #94a3b8; --border: rgba(255,255,255,.14);
+      --glass: rgba(15,23,42,.55); --accent: #7dd3fc; --ring: #fff;
+      --font: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      --ease: cubic-bezier(.2,.8,.2,1);
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); font: 14px/1.5 var(--font); overflow: hidden; }
+    canvas#c { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; opacity: 0; transition: opacity .35s var(--ease); }
+    .ready canvas#c { opacity: 1; }
+    button, select, input { font: inherit; color: inherit; }
+    button { cursor: pointer; }
+    :focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+    svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+
+    .glass { background: var(--glass); border: 1px solid var(--border); -webkit-backdrop-filter: blur(16px) saturate(140%); backdrop-filter: blur(16px) saturate(140%); }
+    #ui { position: fixed; inset: 0; pointer-events: none; --pad: max(16px, env(safe-area-inset-right)); }
+    #ui > * { pointer-events: auto; }
+    #ui.hidden > * { opacity: 0; pointer-events: none; }
+    .toggle { position: absolute; right: var(--pad); bottom: max(16px, env(safe-area-inset-bottom)); width: 48px; height: 48px; border-radius: 14px; display: grid; place-items: center; transition: transform .2s var(--ease), opacity .2s; }
+    .toggle:hover { transform: scale(1.05); }
+    .open .toggle { opacity: 0; pointer-events: none; }
+
+    .panel { position: absolute; right: var(--pad); bottom: max(16px, env(safe-area-inset-bottom)); width: 320px; max-height: calc(100% - 32px); overflow-y: auto; border-radius: 18px; padding: 14px 16px 12px;
+      opacity: 0; transform: translateY(12px) scale(.98); transform-origin: bottom right; pointer-events: none; transition: opacity .2s var(--ease), transform .25s var(--ease); }
+    .open .panel { opacity: 1; transform: none; pointer-events: auto; }
+    .panel header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+    .panel h1 { font-size: 15px; font-weight: 600; letter-spacing: .02em; margin: 0; }
+    .icon { width: 44px; height: 44px; border-radius: 12px; border: 1px solid transparent; background: transparent; display: grid; place-items: center; transition: background .15s; }
+    .icon:hover { background: rgba(255,255,255,.08); }
+    .icon.live { color: #f87171; }
+    .chips { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 10px; }
+    .chip { min-height: 36px; border-radius: 10px; border: 1px solid var(--border); background: rgba(255,255,255,.04); font-weight: 500; transition: background .15s, border-color .15s; }
+    .chip:hover { background: rgba(255,255,255,.1); }
+    .chip[aria-pressed="true"] { border-color: var(--accent); background: rgba(125,211,252,.14); }
+    .row { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 2px 8px; color: var(--muted); padding: 3px 0; }
+    .row output { color: var(--fg); font-variant-numeric: tabular-nums; font-size: 13px; }
+    .row input[type=range] { grid-column: 1 / -1; width: 100%; height: 24px; margin: 0; accent-color: var(--accent); }
+    .row select { background: rgba(255,255,255,.06); border: 1px solid var(--border); border-radius: 8px; padding: 6px 8px; min-height: 36px; }
+    .row input[type=checkbox] { width: 22px; height: 22px; accent-color: var(--accent); }
+    .split { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    .split .row { grid-template-columns: 1fr; }
+    .swatches { display: grid; grid-template-columns: repeat(6, 1fr); gap: 8px; margin: 2px 0 8px; }
+    .swatch { height: 28px; border-radius: 8px; border: 2px solid transparent; }
+    .swatch[aria-pressed="true"] { border-color: var(--fg); }
+    .actions { display: flex; justify-content: space-between; margin-top: 8px; border-top: 1px solid var(--border); padding-top: 8px; }
+    .keys { margin: 6px 0 0; color: var(--muted); font-size: 12px; text-align: center; }
+    .toast { position: sticky; bottom: 0; margin-top: 8px; padding: 8px 10px; border-radius: 10px; background: var(--fg); color: var(--bg); text-align: center; font-weight: 500; }
+
+    .hint { position: absolute; left: 50%; bottom: max(28px, env(safe-area-inset-bottom)); transform: translateX(-50%); pointer-events: none !important; color: rgba(248,250,252,.7);
+      font-size: 13px; letter-spacing: .08em; text-transform: uppercase; transition: opacity .6s var(--ease); animation: breathe 2.4s ease-in-out infinite; }
+    .hint.gone { opacity: 0; }
+    @keyframes breathe { 50% { opacity: .45; } }
+    .stats { position: absolute; left: max(16px, env(safe-area-inset-left)); top: max(16px, env(safe-area-inset-top)); margin: 0; padding: 8px 10px; border-radius: 10px; font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; display: none; pointer-events: none !important; }
+    .show-stats .stats { display: block; }
+    @media (max-width: 560px) {
+      .panel { left: 0; right: 0; bottom: 0; width: auto; border-radius: 18px 18px 0 0; max-height: 70%; padding-bottom: max(12px, env(safe-area-inset-bottom)); transform-origin: bottom center; }
+    }
+    @media (prefers-reduced-motion: reduce) { *, .hint { transition: none !important; animation: none !important; } }
+
+    #fallback { display: none; position: fixed; inset: 0; place-items: center; padding: 24px; }
+    .fallback #fallback { display: grid; }
+    .fallback canvas#c, .fallback #ui { display: none; }
+    #fallback video { position: fixed; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: .55; }
+    #fallback .card { position: relative; max-width: 440px; padding: 24px; border-radius: 20px; }
+    #fallback h1 { margin: 0 0 8px; font-size: 22px; font-weight: 600; }
+    #fallback p { margin: 0 0 12px; color: #cbd5e1; }
+    #fallback a { color: var(--accent); }
+    #fallback ul { margin: 0 0 12px; padding-left: 18px; color: #cbd5e1; }
+  </style>
+  <script type="module" src="/src/main.ts"></script>
+</head>
+<body>
+  <canvas id="c" aria-label="Interactive fluid simulation. Drag to stir."></canvas>
+  <div id="ui"></div>
+  <div id="fallback">
+    <video src="demo.webm" poster="og.png" autoplay muted loop playsinline aria-hidden="true"></video>
+    <div class="card glass" role="alert">
+      <h1>Fluid needs WebGPU</h1>
+      <p data-reason>This demo runs a particle fluid simulation on your GPU with WebGPU.</p>
+      <ul>
+        <li>Chrome or Edge 113+ on desktop, and Chrome on Android 12+</li>
+        <li>Safari 26+ on macOS, iOS and iPadOS</li>
+        <li>Firefox 141+ on Windows; other platforms behind a flag</li>
+      </ul>
+      <p><a href="https://caniuse.com/webgpu" rel="noopener">Check WebGPU support</a> · <a href="https://github.com/" data-repo rel="noopener">Source code</a></p>
+    </div>
+  </div>
+</body>
+</html>
