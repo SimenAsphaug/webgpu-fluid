@@ -2,7 +2,12 @@
   "name": "webgpu-fluid",
   "private": true,
   "version": "0.1.0",
+  "description": "A real-time particle fluid playground (MLS-MPM) running entirely on the GPU with WebGPU.",
+  "license": "MIT",
   "type": "module",
+  "engines": {
+    "node": "^20.19.0 || >=22.12.0"
+  },
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",

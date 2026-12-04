@@ -1,14 +1,32 @@
-# Fluid: a WebGPU fluid playground
+<div align="center">
+
+# Fluid
+
+**A real-time particle fluid playground that runs entirely on your GPU with WebGPU.**
+
+[Live demo](#live-demo) · [How it works](#how-it-works) · [Run locally](#getting-started) · [Contributing](#contributing)
 
 ![Fluid demo](docs/demo.gif)
 
-**Live demo:** _not deployed yet (see [Deploy](#deploy))_
+</div>
 
-About 140,000 particles of real-time fluid running entirely on your GPU. Drag to stir, pick a
-preset, and share the link: the URL holds the scene.
+About 140,000 particles of MLS-MPM fluid, simulated and rendered on the GPU every frame.
+Drag to stir, pick a preset, and share the link: the URL holds the whole scene.
 
-No engine and no runtime dependencies: raw WebGPU, WGSL compute shaders and about 1,400
-lines of TypeScript + WGSL. The production JS bundle is about 16 KB gzipped.
+- **No engine, no runtime dependencies.** Raw WebGPU, WGSL compute shaders and about 1,400
+  lines of TypeScript + WGSL. The production bundle is about 16 KB gzipped.
+- **Stays on the GPU.** Particles and grid live in GPU buffers, and nothing is read back to
+  the CPU in the frame loop.
+- **Shareable.** Presets and parameters are encoded in the URL hash; save a PNG or record a
+  WebM clip from the panel.
+- **Works everywhere WebGPU does.** Desktop and mobile (touch, tilt to pour). Other
+  browsers get a fallback page with a recording.
+
+## Live demo
+
+> **TODO:** add the deployed URL here (see [Deploy](#deploy)).
+
+Open it, wait a second for the opening pour, then drag.
 
 ## Controls
 
@@ -19,68 +37,79 @@ lines of TypeScript + WGSL. The production JS bundle is about 16 KB gzipped.
 | `Space` | Pause / resume |
 | `R` | Reset (replays the opening pour) |
 | `H` | Hide all UI |
-| `F` | FPS / particle count / GPU timing overlay |
-| ⚙ button | Panel: sliders, palettes, view mode, particle count, PNG, WebM, copy link |
+| `F` | FPS, particle count and GPU timing overlay |
+| Settings button | Sliders, palettes, view mode, particle count, PNG, WebM, copy link |
 
-The current preset and every changed parameter are stored in the URL hash, e.g.
-`#Honey&viscosity=1&palette=Ink`. Opening that link reproduces the scene.
+Parameters you change are written to the URL hash, e.g. `#Honey&viscosity=1&palette=Ink`.
+Opening that link reproduces the scene.
+
+## Browser support
+
+| Browser | Status |
+| --- | --- |
+| Chrome / Edge 113+ (desktop), Chrome Android 12+ | ✅ |
+| Safari 26+ (macOS, iOS, iPadOS) | ✅ (no GPU timestamps: the overlay shows fps only) |
+| Firefox 141+ on Windows | ✅; other platforms behind a flag |
+| Anything else | Fallback page with a looping recording and a list of supported browsers |
 
 ## How it works
 
 ### Simulation: MLS-MPM
 
-Particles carry the fluid; a background grid is a scratchpad used to exchange forces between
-them. That avoids the neighbour search a particle-only method like SPH or PBF needs: no spatial
-hash, no sort, no solver iterations. Each substep is five compute passes (`src/shaders/mpm.wgsl`):
+The fluid is simulated with the **Moving Least Squares Material Point Method**. Particles
+carry the fluid, and a background grid is a scratchpad they use to exchange momentum and
+forces. Unlike SPH or position-based fluids, there's no neighbour search: no spatial hash, no
+sort, no solver iterations. That keeps the GPU code short and fast.
+
+Each substep is five compute passes in [`src/shaders/mpm.wgsl`](src/shaders/mpm.wgsl):
 
 1. **clearGrid**: zero the grid.
-2. **p2g1**: each particle scatters its mass and momentum to the 3×3 cells around it, with
-   quadratic B-spline weights. The momentum includes APIC's affine term `C`, so rotation
-   isn't smeared away.
+2. **p2g1**: each particle scatters its mass and momentum to the 3×3 cells around it with
+   quadratic B-spline weights. Momentum includes APIC's affine term `C`, so rotation isn't
+   smeared away.
 3. **p2g2**: each particle reads its density back from the grid, turns it into pressure (Tait
    equation of state) plus viscous stress, and scatters the resulting impulse.
 4. **updateGrid**: momentum ÷ mass = velocity. Add gravity and the pointer force; walls cancel
-   velocity into the boundary.
+   velocity that points into them.
 5. **g2p**: particles gather velocity and its gradient back from the grid, then move.
 
-WGSL has no float atomics, so the scatter passes add **fixed-point `i32`** values. The grid
-update decodes them and writes floats back into the same buffer.
+A few details:
 
-**Fixed timestep:** 360 substeps per real second, so 6 per frame at 60 Hz. The CPU banks real
-time and runs whole substeps. At most 16 run per frame: after a long stall such as a
-backgrounded tab or a debugger pause, time is dropped instead of replayed, so the sim can't
-explode. Velocities are clamped so nothing moves more than about a cell per substep (CFL).
-
-**Viscosity:** explicit viscosity becomes unstable at high values at this timestep. Thick
-presets also blend APIC towards PIC (damping `C`), a stable numerical viscosity that reads as
-honey.
-
-Nothing is read back to the CPU in the frame loop. The only readback is the optional GPU timer,
-which is asynchronous and skips frames while busy.
+- **Fixed-point atomics.** WGSL has no float atomics, so the scatter passes add fixed-point
+  `i32` values. The grid update decodes them and writes floats back into the same buffer.
+- **Fixed timestep.** 360 substeps per real second (6 per frame at 60 Hz). At most 16 run per
+  frame. After a long stall, such as a backgrounded tab, time is dropped instead of replayed,
+  so the sim can't explode. Velocities are clamped to about one cell per substep (CFL).
+- **Viscosity.** Explicit viscosity becomes unstable at high values at this timestep, so thick
+  presets also damp the APIC matrix `C`, blending toward PIC. That's a stable numerical
+  viscosity that reads as honey.
 
 ### Rendering: screen-space fluid
 
-`src/render.ts`, `src/shaders/{particles,blur,composite}.wgsl`:
+[`src/render.ts`](src/render.ts) with [`particles`](src/shaders/particles.wgsl),
+[`blur`](src/shaders/blur.wgsl) and [`composite`](src/shaders/composite.wgsl) shaders:
 
 1. **Splat**: every particle is an instanced quad drawn additively into a half-resolution
-   `rgba16float` target: density, momentum and vorticity.
-2. **Blur**: a separable 9-tap Gaussian (5 bilinear fetches per pass) merges the blobs into one
-   smooth field. This is the metaball step.
-3. **Bloom source**: quarter resolution; fast, dense fluid emits light. Then a Gaussian blur
-   again, horizontal and vertical.
-4. **Composite**: threshold the density into a surface and take normals from the density
-   gradient. Then refraction (the dotted background bends through the fluid), specular,
-   fresnel rim, edge highlight and foam on fast thin sheets. Colour is speed run through the
-   palette. Finally bloom, a soft-knee tonemap and dithering.
+   `rgba16float` target holding density, momentum and vorticity.
+2. **Blur**: a separable 9-tap Gaussian (5 bilinear fetches per pass) merges the blobs into
+   one smooth field. This is the metaball step.
+3. **Bloom source**: at quarter resolution, fast and dense fluid emits light, which is then
+   blurred.
+4. **Composite**: threshold the density into a surface and take normals from its gradient.
+   Shade with refraction of the background, specular, a fresnel rim, an edge highlight and
+   foam on fast thin sheets. Colour is speed mapped through the palette. Finally bloom, a
+   soft-knee tonemap and dithering.
 
 The **Particles** view mode skips steps 1–3 and draws a dot per particle.
 
 ### Performance
 
-The particle budget adapts to the device. On a desktop, auto mode starts at 140k (40k on
-phones). If frames miss 60 fps while the GPU is busy, it first stops the opening pour, then
-drops particles in 15% steps. Measured with GPU timestamp queries (`?bench` forces 6
-substeps per frame; `node scripts/bench.mjs URL counts --uncapped`):
+The particle budget adapts to the device. Auto mode starts at 140k particles on desktop and
+40k on phones. If frames miss 60 fps while the GPU is busy, it stops the opening pour, then
+drops particles in 15% steps.
+
+GPU time per frame, measured with timestamp queries (`?bench` forces one 60 Hz frame's worth of
+substeps):
 
 | Particles | Grid | Sim (6 substeps) | Render | Device |
 | --- | --- | --- | --- | --- |
@@ -88,44 +117,60 @@ substeps per frame; `node scripts/bench.mjs URL counts --uncapped`):
 | 100k | 215×136 | 1.2 ms | 0.6 ms | 〃 |
 | 200k | 303×191 | 1.4 ms | 0.6 ms | 〃 |
 
-An M1 GPU is roughly 3–4× slower, which puts 100k at an estimated 6–8 ms per frame.
-That estimate still needs checking on real hardware.
+Numbers from other GPUs are welcome; see [Contributing](#contributing).
 
-## Browser support
+## Getting started
 
-| Browser | Status |
-| --- | --- |
-| Chrome / Edge 113+ (desktop), Chrome Android 12+ | ✅ WebGPU |
-| Safari 26+ (macOS, iOS, iPadOS) | ✅ WebGPU (no GPU timestamps, so the overlay shows fps only) |
-| Firefox 141+ on Windows | ✅ WebGPU; other platforms behind a flag |
-| Anything else | Fallback page: looping video, which browsers work, links |
-
-## Development
+Requires Node.js 20.19+ or 22.12+.
 
 ```sh
+git clone <this repo>
+cd webgpu-fluid
 npm install
-npm run dev          # http://localhost:5173
-npm run build        # type-check + production build into dist/
-npm run preview      # serve dist/
+npm run dev        # http://localhost:5173
 ```
 
-Dev helpers (they drive your local Chrome via puppeteer-core):
+| Script | What it does |
+| --- | --- |
+| `npm run dev` | Dev server with hot reload |
+| `npm run build` | Type-check and build static files into `dist/` |
+| `npm run preview` | Serve the production build |
+
+### Dev tools
+
+The scripts in [`scripts/`](scripts) drive a local Chrome with
+[puppeteer-core](https://pptr.dev). They default to the macOS Chrome path; on other systems
+set `CHROME=/path/to/chrome`.
 
 ```sh
-node scripts/shot.mjs URL outDir 300,1500,4000 [--stats] [--drag] [--mobile] [--open] [--key=2] [--nogpu]
-node scripts/bench.mjs URL 50000,100000,200000 --uncapped
-node scripts/media.mjs URL   # regenerates public/og.png, public/demo.webm, docs/demo.gif
+# Screenshots at given times (ms), printing console errors
+node scripts/shot.mjs http://localhost:5173/ shots 300,1500,4000 --stats --drag
+#   --mobile (phone emulation) --open (open panel) --key=2 (press a key) --nogpu (test fallback)
+
+# GPU timing at several particle counts
+node scripts/bench.mjs http://localhost:5173/ 50000,100000,200000 --uncapped
+
+# Regenerate public/og.png, public/demo.webm and docs/demo.gif
+node scripts/media.mjs http://localhost:5173/
 ```
+
+Headless Chrome caps animation at about 30 fps, so use the `--uncapped` bench for timings and
+a real browser to judge smoothness.
 
 ## Deploy
 
-Static files only. `.github/workflows/deploy.yml` builds and publishes to **GitHub Pages** on
-every push to `main` (in repo settings, set Pages → Source to "GitHub Actions"). It sets
-`VITE_SITE_URL` so the Open Graph and Twitter images get the absolute URLs social cards need.
-For Netlify or Vercel, set the build command to `npm run build`, the output directory to
-`dist`, and the env var `VITE_SITE_URL=https://your.site/`.
+The site is static files only.
 
-## Code map
+- **GitHub Pages:** [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml) builds and
+  publishes on every push to `main`. In the repo settings, set Pages → Source to
+  "GitHub Actions".
+- **Netlify / Vercel:** build command `npm run build`, output directory `dist`.
+
+Set `VITE_SITE_URL` (with a trailing slash, e.g. `https://example.com/fluid/`) so the Open Graph
+and Twitter images get the absolute URLs social cards require. The Pages workflow sets it
+automatically.
+
+## Project structure
 
 ```
 index.html            meta/OG tags, all CSS, fallback markup
@@ -133,44 +178,58 @@ src/main.ts           boot, fixed-timestep loop, opening pour, auto-scaling, key
 src/gpu.ts            device/context setup, GPU timestamp timer
 src/sim.ts            particle + grid buffers, compute pipelines, dispatch
 src/render.ts         render targets and passes
-src/params.ts         parameters, 6 presets, 6 palettes, URL hash encode/decode
-src/ui.ts             panel, hint, stats overlay
+src/params.ts         parameters, presets, palettes, URL hash encode/decode
+src/ui.ts             settings panel, hint, stats overlay
 src/input.ts          pointer/touch, device tilt
 src/capture.ts        PNG + WebM recording
 src/fallback.ts       no-WebGPU page
-src/shaders/*.wgsl    mpm (physics), particles, blur, composite, common
+src/shaders/          mpm (physics), particles, blur, composite, common
+scripts/              puppeteer helpers: screenshots, benchmarks, media capture
 ```
 
-The simulation is written for 2D, but its structure carries over to 3D: `vec3`/`mat3x3`, 3×3×3
-loops, and a 3D grid index in `mpm.wgsl`. Rendering would switch to sphere splats with depth.
+## Roadmap and known limitations
 
-## Status
+- **3D mode.** The simulation is written in 2D, but its structure carries over: `vec3`/`mat3x3`,
+  3×3×3 loops and a 3D grid index in `mpm.wgsl`. Rendering would switch to sphere splats with
+  depth.
+- At low frame rates (about 30 fps) the opening pour can show faint stripes, because
+  particles are emitted once per frame. Spreading emission across substeps would fix it.
+- Device-loss recovery is implemented but hard to test, since a real GPU loss can't easily
+  be forced.
+- Growing the window beyond the grid buffer's capacity coarsens the grid cells instead of
+  reallocating.
+- Not yet verified on a wide range of GPUs; M1-class integrated GPUs are the main target to
+  confirm.
 
-Milestones:
+## Contributing
 
-- [x] **(a)** WebGPU setup, particles drawn
-- [x] **(b)** MLS-MPM sim and pointer interaction
-- [x] **(c)** Screen-space fluid rendering: splat, blur, threshold, shading, bloom
-- [x] **(d)** Presets, panel, keys, URL-hash state
-- [x] **(e)** Fallback, PNG/WebM capture, OG/Twitter tags, favicon, deploy workflow
-- [ ] Tested by hand on real hardware: Chrome ✅ (automated, M4 Pro) · Edge ☐ · Safari ☐ · phone ☐
-- [ ] Deployed and live link added
+Issues and pull requests are welcome. Especially useful:
 
-Polish checklist:
+- **Performance reports:** your GPU, browser, and the numbers from the `F` overlay or
+  `scripts/bench.mjs`.
+- **Bug reports:** browser and version, OS, GPU, and a link with the URL hash that reproduces
+  the scene.
+- **New presets or palettes:** they live in [`src/params.ts`](src/params.ts).
 
-- [x] First frame already has fluid in it (pipelines compile before the canvas fades in)
-- [x] No compile jank on first interaction (all pipelines are created up front, async)
-- [x] OG/Twitter tags, preview image, favicon
-- [x] FPS / particle overlay (`F`)
-- [x] Device loss → automatic restart; resize and DPR changes; pauses when the tab is hidden
-- [x] Bundle under 150 KB gzipped (about 16 KB); under 2,000 lines (about 1,400)
+Guidelines:
 
-Known limitations and corner cuts:
+- Keep runtime dependencies at zero and the bundle small (`npm run build` prints the size).
+- Comment WGSL changes to explain the physics or the rendering step, not just the code.
+- Run `npm run build` (it type-checks) and check the result in a WebGPU browser before you open
+  a PR.
 
-- Automated testing can't measure real fps: puppeteer caps rAF at about 30/s. GPU timings
-  come from the uncapped `?bench` mode. Real-display smoothness still needs a human check.
-- Device-loss recovery is written but untested: there's no simple way to force a real GPU loss.
-- Growing the window past the grid buffer capacity coarsens the cells rather than reallocating.
-- Shrinking the window squeezes fluid that's outside the new bounds back in over a frame.
-- The pour stream can split into parallel strands. That's tensile instability from the slight
-  cohesion; it reads as splashing.
+## Acknowledgements
+
+- Hu et al., [A Moving Least Squares Material Point Method with Displacement Discontinuity and
+  Two-Way Rigid Body Coupling](https://yuanming.taichi.graphics/publication/2018-mlsmpm/)
+  (SIGGRAPH 2018).
+- nialltl, [Exploring MPM](https://nialltl.neocities.org/articles/mpm_guide), the clearest
+  introduction to MLS-MPM fluids.
+- matsuoka-601, [WebGPU-Ocean](https://github.com/matsuoka-601/WebGPU-Ocean), which showed
+  fixed-point atomics for MPM in WebGPU.
+- UI styling guided by
+  [ui-ux-pro-max-skill](https://github.com/nextlevelbuilder/ui-ux-pro-max-skill).
+
+## License
+
+[MIT](LICENSE)
